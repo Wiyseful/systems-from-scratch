@@ -18,3 +18,4 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
 endif()
 
 add_executable(server server/main.cpp)
+add_executable(rate_limiter rate-limiter/main.cpp rate-limiter/rate_limiter.cpp)
