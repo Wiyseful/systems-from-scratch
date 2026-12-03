@@ -2,15 +2,31 @@
 
 #include <algorithm>
 
-bool RateLimiter::allow() {
+bool TokenRateLimiter::allow() {
     auto now = std::chrono::steady_clock::now();
     double seconds_passed = std::chrono::duration<double>(now - last_updated_).count();
 
-    current_size_ = std::min(current_size_ + seconds_passed * refill_speed_, max_capacity_);
+    current_size_ = std::min((current_size_ + (seconds_passed * refill_speed_)), max_capacity_);
     last_updated_ = now;
 
     if (current_size_ >= 1) {
         current_size_ -= 1;
+        return true;
+    }
+    return false;
+}
+
+
+bool FixedWindowRateLimiter::allow() {
+    auto now = std::chrono::steady_clock::now();
+    auto time_passed = std::chrono::duration<double>(now - window_start_).count();
+
+    if (time_passed >= window_duration_) {
+        current_size_ = 0;
+        window_start_ = now;
+    }
+    if (current_size_ < max_capacity_) {
+        current_size_++;
         return true;
     }
     return false;
