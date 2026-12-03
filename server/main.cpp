@@ -1,8 +1,10 @@
 #include <array>
+#include <charconv>
 #include <cerrno>
 #include <format>
 #include <iostream>
 #include <netinet/in.h>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
@@ -43,7 +45,12 @@ int main(int argc, char* argv[]) {
     }
 
     try {
-        const int port = std::stoi(argv[1]);
+        const std::string_view port_text = argv[1];
+        int port{};
+        const auto [end, error] = std::from_chars(port_text.data(), port_text.data() + port_text.size(), port);
+        if (error != std::errc{} || end != port_text.data() + port_text.size() || port <= 0 || port > 65535) {
+            throw std::invalid_argument(std::format("port must be a number from 1 to 65535, got \"{}\"", port_text));
+        }
         const std::string_view name = argv[2];
 
         const std::string body = std::format("Hello from {}!\n", name);
@@ -98,4 +105,3 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 }
-
