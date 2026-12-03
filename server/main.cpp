@@ -4,8 +4,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <string>
+#include "../rate-limiter/rate_limiter.h"
 
 int main(int argc, char* argv[]) {
+
+    TokenRateLimiter bucket(3, 1);
+
     if (argc < 3) {
         std::cerr << "usage: " << argv[0] << " <port> <name>\n";
         return 1;
@@ -13,11 +17,16 @@ int main(int argc, char* argv[]) {
 
     int port = std::stoi(argv[1]);
     std::string name = argv[2];
-
     std::string message = "Hello from " + name + "!\n";
     std::string reply = "HTTP/1.1 200 OK\r\n"
                         "Content-Length: " + std::to_string(message.size()) + "\r\n"
                         "\r\n" + message;
+
+    std::string limited_message = "Too many requests\n";
+    std::string error_429 = "HTTP/1.1 429 Too Many Requests\r\n"
+                            "Content-Length: " + std::to_string(limited_message.size()) + "\r\n"
+                            "Retry-After: 1\r\n"
+                            "\r\n" + limited_message;
 
     int server_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd < 0) {
@@ -51,6 +60,8 @@ int main(int argc, char* argv[]) {
 
     std::cout << "the server is listening" << '\n';
 
+
+
     while (true) {
         int client_fd = accept(server_fd, nullptr, nullptr);
         if (client_fd < 0) {
@@ -70,6 +81,12 @@ int main(int argc, char* argv[]) {
 
         std::cout << "got " << bytes_read << " bytes:\n";
         std::cout.write(buffer, bytes_read);
+
+        if (bucket.allow() == false) {
+            write(client_fd, error_429.data(), error_429.size());
+            close(client_fd);
+            continue;
+        }
 
         if (write(client_fd, reply.data(), reply.size()) < 0) {
             perror("write");
