@@ -1,6 +1,6 @@
 # Systems from scratch
 
-Learning systems engineering in C++ by building small, working versions of the things on my System Design cards. Everything comes together in one load balancer.
+Learning systems engineering in C++ by building small, working versions of common system design pieces, from raw Linux calls up. Everything comes together in one load balancer.
 
 Sizes are rough. Expect them to take about twice as long while learning C++.
 
@@ -16,7 +16,7 @@ Sizes are rough. Expect them to take about twice as long while learning C++.
 
 ## Part 2: Standalone builds, no sockets
 
-| # | Build | Cards it teaches | Size |
+| # | Build | Concepts it teaches | Size |
 |---|---|---|---|
 | 1 | Rate limiter: token bucket and sliding window | Token bucket, Sliding-window rate limiting, Fixed-window rate limiting | a weekend |
 | 2 | LRU cache with a TTL | Caching, LRU eviction, Cache TTL, Cache hit ratio | a weekend |
@@ -26,7 +26,7 @@ Sizes are rough. Expect them to take about twice as long while learning C++.
 
 1. A basic forwarder on port 8000 that passes one request at a time to a server.
 2. Round robin: take turns between the servers.
-3. Many users at once, three ways, each fixing the last one's weakness. Load-test each and watch latency climb. Cards: Thread pool, Latency, P99 latency, Backpressure, Load testing.
+3. Many users at once, three ways, each fixing the last one's weakness. Load-test each and watch latency climb. Concepts: Thread pool, Latency, P99 latency, Backpressure, Load testing.
    - Fork per caller: `accept`, then `fork`. The child handles the caller and exits, and the parent goes back to `accept`. Fixes the "one slow caller blocks everyone" problem (try it with `nc`). Teaches processes, `fork`, `waitpid` and zombie processes.
    - Thread pool (ladder #4): a few threads share the work instead of one process per caller. Cheaper than forking.
    - epoll: one thread watches thousands of connections at once. How nginx and Node work.
@@ -43,7 +43,7 @@ Sizes are rough. Expect them to take about twice as long while learning C++.
 
 ## Part 5: Bigger builds
 
-| # | Build | Cards it teaches | Size |
+| # | Build | Concepts it teaches | Size |
 |---|---|---|---|
 | 5 | Key-value store with a write-ahead log, then an LSM tree. Kill it mid-write and check nothing's lost. | Write-ahead log, LSM tree, Durability, Database compaction | 2 to 3 weeks |
 | 6 | Message queue with acknowledgments and a dead-letter queue | Message queue, At-least-once delivery, Visibility timeout, Dead-letter queue | 1 to 2 weeks |
