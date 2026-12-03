@@ -1,8 +1,8 @@
 # systems from scratch
 
-I'm learning how the stuff under web apps actually works by building it myself in C++, starting from raw Linux calls. No frameworks, no networking libraries.
+I'm learning how the stuff under web apps works by building it myself in C++ with plain Linux system calls. I'm not using any frameworks or networking libraries.
 
-The goal is a load balancer. Most of what's on this list either ends up inside it or is practice for it.
+The end goal is a load balancer, and most of the other projects here get used inside it.
 
 ## Done
 
@@ -38,5 +38,5 @@ It answers one person at a time, so one slow client blocks everyone. Fixing that
 
 - A key-value store that doesn't lose data if it crashes mid-write.
 - A message queue.
-- Replication with leader election (Raft). Probably the hardest thing here.
+- Replication with leader election (Raft), which I think will be the hardest one.
 - Run it on a real server instead of my laptop.
