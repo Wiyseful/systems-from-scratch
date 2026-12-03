@@ -1,4 +1,4 @@
-# Systems lab
+# Systems from scratch
 
 Learning systems engineering in C++ by building small, working versions of the things on my System Design cards. Everything comes together in one load balancer.
 
