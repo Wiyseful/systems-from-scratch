@@ -4,7 +4,7 @@
 #include <chrono>
 #include <deque>
 
-class TokenRateLimiter {
+class TokenBucketRateLimiter {
 private:
     double max_capacity_{};
     double refill_speed_{};
@@ -12,7 +12,7 @@ private:
     std::chrono::steady_clock::time_point last_updated_{std::chrono::steady_clock::now()};
 
 public:
-    explicit TokenRateLimiter(double max_capacity, double refill_speed)
+    explicit TokenBucketRateLimiter(double max_capacity, double refill_speed)
     : max_capacity_(max_capacity), refill_speed_(refill_speed) {}
     bool allow();
 };

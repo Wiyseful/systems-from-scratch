@@ -4,7 +4,7 @@
 #include "rate_limiter.h"
 
 int main() {
-    TokenRateLimiter bucket(5, 1);
+    TokenBucketRateLimiter bucket(5, 1);
     FixedWindowRateLimiter limiter(5, 1);
 
     for (int i{0}; i <= 100000; ++i) {

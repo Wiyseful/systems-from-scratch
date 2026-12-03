@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-bool TokenRateLimiter::allow() {
+bool TokenBucketRateLimiter::allow() {
     auto now = std::chrono::steady_clock::now();
     double seconds_passed = std::chrono::duration<double>(now - last_updated_).count();
 

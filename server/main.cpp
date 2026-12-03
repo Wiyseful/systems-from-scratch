@@ -1,101 +1,101 @@
-#include <cstdio>
+#include <array>
+#include <cerrno>
+#include <format>
 #include <iostream>
 #include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <string>
+#include <string_view>
+#include <sys/socket.h>
+#include <system_error>
+#include <unistd.h>
+#include <utility>
 #include "../rate-limiter/rate_limiter.h"
 
+class FileDescriptor {
+public:
+    explicit FileDescriptor(int fd) : fd_(fd) {}
+    ~FileDescriptor() {
+        if (fd_ >= 0) ::close(fd_);
+    }
+
+    FileDescriptor(const FileDescriptor&) = delete;
+    FileDescriptor& operator=(const FileDescriptor&) = delete;
+
+    FileDescriptor(FileDescriptor&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
+    FileDescriptor& operator=(FileDescriptor&& other) noexcept {
+        if (this != &other) {
+            if (fd_ >= 0) ::close(fd_);
+            fd_ = std::exchange(other.fd_, -1);
+        }
+        return *this;
+    }
+
+    int get() const noexcept { return fd_; }
+
+private:
+    int fd_;
+};
+
 int main(int argc, char* argv[]) {
-
-    TokenRateLimiter bucket(10, 1);
-
     if (argc < 3) {
-        std::cerr << "usage: " << argv[0] << " <port> <name>\n";
+        std::cerr << std::format("usage: {} <port> <name>\n", argv[0]);
         return 1;
     }
 
-    int port = std::stoi(argv[1]);
-    std::string name = argv[2];
-    std::string message = "Hello from " + name + "!\n";
-    std::string reply = "HTTP/1.1 200 OK\r\n"
-                        "Content-Length: " + std::to_string(message.size()) + "\r\n"
-                        "\r\n" + message;
+    try {
+        const int port = std::stoi(argv[1]);
+        const std::string_view name = argv[2];
 
-    std::string limited_message = "Too many requests\n";
-    std::string error_429 = "HTTP/1.1 429 Too Many Requests\r\n"
-                            "Content-Length: " + std::to_string(limited_message.size()) + "\r\n"
-                            "Retry-After: 1\r\n"
-                            "\r\n" + limited_message;
+        const std::string body = std::format("Hello from {}!\n", name);
+        const std::string reply = std::format(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.size(), body);
 
-    int server_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (server_fd < 0) {
-        perror("socket");
-        return 1;
-    }
+        constexpr std::string_view limited = "Too many requests\n";
+        const std::string error_429 = std::format(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nRetry-After: 1\r\nConnection: close\r\n\r\n{}",
+            limited.size(), limited);
 
-    std::cout << "socket created" << '\n';
-
-    int yes = 1;
-    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) < 0) {
-        perror("setsockopt");
-        return 1;
-    }
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-
-    if (bind(server_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-        perror("bind");
-        return 1;
-    }
-    std::cout << "bound to port " << port << '\n';
-
-    if (listen(server_fd, 10) < 0) {
-        perror("listen");
-        return 1;
-    }
-
-    std::cout << "the server is listening" << '\n';
-
-
-
-    while (true) {
-        int client_fd = accept(server_fd, nullptr, nullptr);
-        if (client_fd < 0) {
-            perror("accept");
-            continue;
+        const FileDescriptor server{::socket(AF_INET, SOCK_STREAM, 0)};
+        if (server.get() < 0) {
+            throw std::system_error(errno, std::generic_category(), "socket");
         }
 
-        std::cout << "someone connected on socket " << client_fd << '\n';
-
-        char buffer[1024];
-        ssize_t bytes_read = read(client_fd, buffer, sizeof(buffer));
-        if (bytes_read < 0) {
-            perror("read");
-            close(client_fd);
-            continue;
+        constexpr int yes = 1;
+        if (::setsockopt(server.get(), SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) < 0) {
+            throw std::system_error(errno, std::generic_category(), "setsockopt");
         }
 
-        std::cout << "got " << bytes_read << " bytes:\n";
-        std::cout.write(buffer, bytes_read);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
 
-        if (bucket.allow() == false) {
-            write(client_fd, error_429.data(), error_429.size());
-            close(client_fd);
-            continue;
+        if (::bind(server.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+            throw std::system_error(errno, std::generic_category(), "bind");
         }
 
-        if (write(client_fd, reply.data(), reply.size()) < 0) {
-            perror("write");
-            close(client_fd);
-            continue;
+        if (::listen(server.get(), 10) < 0) {
+            throw std::system_error(errno, std::generic_category(), "listen");
         }
 
-        close(client_fd);
+        std::cout << std::format("Listening on port {}\n", port);
+        TokenBucketRateLimiter bucket(10, 1);
+
+        while (true) {
+            const FileDescriptor client{::accept(server.get(), nullptr, nullptr)};
+            if (client.get() < 0) continue;
+
+            std::array<char, 1024> buffer{};
+            if (ssize_t n = ::read(client.get(), buffer.data(), buffer.size()); n > 0) {
+                std::cout << std::string_view(buffer.data(), n);
+                std::string_view res = bucket.allow() ? reply : error_429;
+                ::write(client.get(), res.data(), res.size());
+            }
+        }
+    } catch (const std::exception& e) {
+        std::cerr << std::format("Error: {}\n", e.what());
+        return 1;
     }
-
-    return 0;
 }
+
