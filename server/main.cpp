@@ -8,7 +8,7 @@
 
 int main(int argc, char* argv[]) {
 
-    TokenRateLimiter bucket(3, 1);
+    TokenRateLimiter bucket(10, 1);
 
     if (argc < 3) {
         std::cerr << "usage: " << argv[0] << " <port> <name>\n";
