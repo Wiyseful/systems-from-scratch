@@ -11,7 +11,7 @@
 #include <system_error>
 #include <unistd.h>
 #include <utility>
-#include "../rate-limiter/rate_limiter.h"
+#include "rate_limiter.h"
 
 class FileDescriptor {
 public:

@@ -17,5 +17,11 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_executable(server server/main.cpp rate-limiter/rate_limiter.cpp)
-add_executable(rate_limiter rate-limiter/main.cpp rate-limiter/rate_limiter.cpp)
+add_library(rate_limiting rate-limiter/rate_limiter.cpp)
+target_include_directories(rate_limiting PUBLIC rate-limiter)
+
+add_executable(server server/main.cpp)
+target_link_libraries(server PRIVATE rate_limiting)
+
+add_executable(rate_limiter rate-limiter/main.cpp)
+target_link_libraries(rate_limiter PRIVATE rate_limiting)
