@@ -13,6 +13,7 @@
 #include <utility>
 #include "rate_limiter.h"
 #include <sys/wait.h>
+#include <thread>
 
 class FileDescriptor {
 public:
@@ -42,7 +43,9 @@ private:
 };
 
 void handle_client(const FileDescriptor& client, std::string_view response) {
-    std::cout << "someone has connected" << '\n';
+    int connection_count = 0;
+    connection_count++;
+    std::cout << connection_count << " person has connected" << '\n';
     std::array<char, 1024> buffer{};
     if (ssize_t n = ::read(client.get(), buffer.data(), buffer.size()); n > 0) {
         std::cout << std::string_view(buffer.data(), n);
@@ -65,7 +68,7 @@ int main(int argc, char* argv[]) {
         }
         const std::string_view name = argv[2];
 
-        const std::string body = std::format("Hello from {}!\n", name);
+        const std::string body = std::format("Your connection with {} has finished, thank you!\n", name);
         const std::string reply = std::format(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.size(), body);
@@ -95,35 +98,20 @@ int main(int argc, char* argv[]) {
             throw std::system_error(errno, std::generic_category(), "bind");
         }
 
-        if (::listen(server.get(), 10) < 0) {
+        if (::listen(server.get(), 3) < 0) {
             throw std::system_error(errno, std::generic_category(), "listen");
         }
 
         std::cout << std::format("Listening on port {}\n", port);
 
-        TokenBucketRateLimiter bucket(10, 1);
+        TokenBucketRateLimiter bucket(5, 1);
 
         while (true) {
-            const FileDescriptor client{::accept(server.get(), nullptr, nullptr)};
+            FileDescriptor client{::accept(server.get(), nullptr, nullptr)};
             if (client.get() < 0) continue;
             const std::string_view res = bucket.allow() ? reply : error_429;
-            const pid_t pid = ::fork();
-
-
-            if (pid < 0) {
-                std::cerr << std::format("fork failed: {}\n", std::generic_category().message(errno));
-                handle_client(client, res);
-                continue;
-            }
-
-            if (pid > 0) {
-                while (::waitpid(-1, nullptr, WNOHANG) > 0) {}
-                continue;
-            }
-
-            handle_client(client, res);
-            std::cout.flush();
-            _exit(0);
+            std::thread t(handle_client, std::move(client), res);
+            t.detach();
         }
     }
     catch (const std::exception& e) {
