@@ -12,10 +12,12 @@
 #include <unistd.h>
 #include <utility>
 #include "rate_limiter.h"
+#include <sys/wait.h>
 
 class FileDescriptor {
 public:
     explicit FileDescriptor(int fd) : fd_(fd) {}
+
     ~FileDescriptor() {
         if (fd_ >= 0) ::close(fd_);
     }
@@ -24,6 +26,7 @@ public:
     FileDescriptor& operator=(const FileDescriptor&) = delete;
 
     FileDescriptor(FileDescriptor&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
+
     FileDescriptor& operator=(FileDescriptor&& other) noexcept {
         if (this != &other) {
             if (fd_ >= 0) ::close(fd_);
@@ -37,6 +40,15 @@ public:
 private:
     int fd_;
 };
+
+void handle_client(const FileDescriptor& client, std::string_view response) {
+    std::cout << "someone has connected" << '\n';
+    std::array<char, 1024> buffer{};
+    if (ssize_t n = ::read(client.get(), buffer.data(), buffer.size()); n > 0) {
+        std::cout << std::string_view(buffer.data(), n);
+        ::write(client.get(), response.data(), response.size());
+    }
+}
 
 int main(int argc, char* argv[]) {
     if (argc < 3) {
@@ -64,6 +76,7 @@ int main(int argc, char* argv[]) {
             limited.size(), limited);
 
         const FileDescriptor server{::socket(AF_INET, SOCK_STREAM, 0)};
+
         if (server.get() < 0) {
             throw std::system_error(errno, std::generic_category(), "socket");
         }
@@ -87,20 +100,33 @@ int main(int argc, char* argv[]) {
         }
 
         std::cout << std::format("Listening on port {}\n", port);
+
         TokenBucketRateLimiter bucket(10, 1);
 
         while (true) {
             const FileDescriptor client{::accept(server.get(), nullptr, nullptr)};
             if (client.get() < 0) continue;
+            const std::string_view res = bucket.allow() ? reply : error_429;
+            const pid_t pid = ::fork();
 
-            std::array<char, 1024> buffer{};
-            if (ssize_t n = ::read(client.get(), buffer.data(), buffer.size()); n > 0) {
-                std::cout << std::string_view(buffer.data(), n);
-                std::string_view res = bucket.allow() ? reply : error_429;
-                ::write(client.get(), res.data(), res.size());
+
+            if (pid < 0) {
+                std::cerr << std::format("fork failed: {}\n", std::generic_category().message(errno));
+                handle_client(client, res);
+                continue;
             }
+
+            if (pid > 0) {
+                while (::waitpid(-1, nullptr, WNOHANG) > 0) {}
+                continue;
+            }
+
+            handle_client(client, res);
+            std::cout.flush();
+            _exit(0);
         }
-    } catch (const std::exception& e) {
+    }
+    catch (const std::exception& e) {
         std::cerr << std::format("Error: {}\n", e.what());
         return 1;
     }
