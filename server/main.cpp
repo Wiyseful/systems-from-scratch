@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <system_error>
 #include <unistd.h>
 #include <utility>
@@ -114,7 +115,7 @@ int main(int argc, char* argv[]) {
         }
         const std::string_view name = argv[2];
 
-        const std::string body = std::format("Your connection with {} has finished, thank you!\n", name);
+        const std::string body = std::format("Your connection with {} has finished.\n", name);
         const std::string reply = std::format(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.size(), body);
@@ -155,7 +156,17 @@ int main(int argc, char* argv[]) {
 
         while (true) {
             FileDescriptor client{::accept(server.get(), nullptr, nullptr)};
+
             if (client.get() < 0) continue;
+
+            timeval timeout{};
+            timeout.tv_sec = 5;
+
+            if (::setsockopt(client.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0) {
+                std::cerr << std::format("setsockopt SO_RCVTIMEO: {}\n", std::generic_category().message(errno));
+                continue;
+            }
+
             const std::string_view res = bucket.allow() ? reply : error_429;
             pool.add(Job{std::move(client), res});
         }
@@ -165,3 +176,4 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 }
+
