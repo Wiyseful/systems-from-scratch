@@ -12,6 +12,8 @@
 #include "file_descriptor.h"
 #include "net.h"
 #include "rate_limiter.h"
+#include <unordered_map>
+
 
 int main(int argc, char* argv[]) {
     if (argc < 3) {
@@ -39,7 +41,54 @@ int main(int argc, char* argv[]) {
 
         TokenBucketRateLimiter bucket(5, 1);
 
-        // epoll goes here
+        FileDescriptor watch_list(::epoll_create1(0));
+        if (watch_list.get() < 0) {
+            throw std::system_error(errno, std::generic_category(), "epoll_create1");
+        }
+
+        epoll_event event{};
+        event.events = EPOLLIN;
+        event.data.fd = server.get();
+
+        if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, server.get(), &event) < 0) {
+            throw std::system_error(errno, std::generic_category(), "epoll_ctl");
+        }
+        std::array<epoll_event, 64> ready{};
+        std::unordered_map<int, FileDescriptor> clients;
+
+        while (true) {
+            const int ready_count = ::epoll_wait(watch_list.get(), ready.data(), ready.size(), -1);
+            if (ready_count < 0) {
+                if (errno == EINTR) continue;
+                throw std::system_error(errno, std::generic_category(), "epoll_wait");
+            }
+            for (int i{0}; i < ready_count; ++i) {
+                if (ready[i].data.fd == server.get()) {
+                    FileDescriptor client{::accept(server.get(), nullptr, nullptr)};
+                    if (client.get() < 0) continue;
+                    const int client_fd = client.get();
+
+                    event.data.fd = client_fd;
+                    if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, client_fd, &event) < 0) {
+                        throw std::system_error(errno, std::generic_category(), "epoll_ctl");
+                    }
+                    clients.emplace(client_fd, std::move(client));
+                } else {
+                    const int client_fd = ready[i].data.fd;
+
+                    std::array<char, 1024> buffer{};
+                    if (const ssize_t n = ::read(client_fd, buffer.data(), buffer.size()); n > 0) {
+                        std::cout << std::string_view(buffer.data(), n);
+                        const std::string_view response = bucket.allow() ? reply : error_429;
+                        ::write(client_fd, response.data(), response.size());
+                    }
+
+                    clients.erase(client_fd);
+                }
+            }
+        }
+
+
     }
     catch (const std::exception& e) {
         std::cerr << std::format("Error: {}\n", e.what());
