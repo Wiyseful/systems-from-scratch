@@ -1,53 +1,24 @@
 #include <array>
 #include <atomic>
-#include <charconv>
 #include <cerrno>
 #include <condition_variable>
 #include <format>
 #include <iostream>
+#include <mutex>
 #include <queue>
-#include <netinet/in.h>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <system_error>
+#include <thread>
 #include <unistd.h>
 #include <utility>
-#include "rate_limiter.h"
-#include <sys/wait.h>
-#include <thread>
-#include <mutex>
 #include <vector>
 
-
-class FileDescriptor {
-public:
-    explicit FileDescriptor(int fd) : fd_(fd) {}
-
-    ~FileDescriptor() {
-        if (fd_ >= 0) ::close(fd_);
-    }
-
-    FileDescriptor(const FileDescriptor&) = delete;
-    FileDescriptor& operator=(const FileDescriptor&) = delete;
-
-    FileDescriptor(FileDescriptor&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
-
-    FileDescriptor& operator=(FileDescriptor&& other) noexcept {
-        if (this != &other) {
-            if (fd_ >= 0) ::close(fd_);
-            fd_ = std::exchange(other.fd_, -1);
-        }
-        return *this;
-    }
-
-    int get() const noexcept { return fd_; }
-
-private:
-    int fd_;
-};
+#include "file_descriptor.h"
+#include "net.h"
+#include "rate_limiter.h"
 
 struct Job {
     FileDescriptor fd_;
@@ -107,12 +78,7 @@ int main(int argc, char* argv[]) {
     }
 
     try {
-        const std::string_view port_text = argv[1];
-        int port{};
-        const auto [end, error] = std::from_chars(port_text.data(), port_text.data() + port_text.size(), port);
-        if (error != std::errc{} || end != port_text.data() + port_text.size() || port <= 0 || port > 65535) {
-            throw std::invalid_argument(std::format("port must be a number from 1 to 65535, got \"{}\"", port_text));
-        }
+        const int port = parse_port(argv[1]);
         const std::string_view name = argv[2];
 
         const std::string body = std::format("Your connection with {} has finished.\n", name);
@@ -125,29 +91,7 @@ int main(int argc, char* argv[]) {
             "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nRetry-After: 1\r\nConnection: close\r\n\r\n{}",
             limited.size(), limited);
 
-        const FileDescriptor server{::socket(AF_INET, SOCK_STREAM, 0)};
-
-        if (server.get() < 0) {
-            throw std::system_error(errno, std::generic_category(), "socket");
-        }
-
-        constexpr int yes = 1;
-        if (::setsockopt(server.get(), SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) < 0) {
-            throw std::system_error(errno, std::generic_category(), "setsockopt");
-        }
-
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(port);
-        addr.sin_addr.s_addr = htonl(INADDR_ANY);
-
-        if (::bind(server.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-            throw std::system_error(errno, std::generic_category(), "bind");
-        }
-
-        if (::listen(server.get(), 10) < 0) {
-            throw std::system_error(errno, std::generic_category(), "listen");
-        }
+        const FileDescriptor server = listen_on(port);
 
         std::cout << std::format("Listening on port {}\n", port);
 
@@ -176,4 +120,3 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 }
-

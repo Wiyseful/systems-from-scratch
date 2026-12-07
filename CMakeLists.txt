@@ -20,8 +20,14 @@ endif()
 add_library(rate_limiting rate-limiter/rate_limiter.cpp)
 target_include_directories(rate_limiting PUBLIC rate-limiter)
 
+add_library(net server/net.cpp)
+target_include_directories(net PUBLIC server)
+
 add_executable(server server/main.cpp)
-target_link_libraries(server PRIVATE rate_limiting)
+target_link_libraries(server PRIVATE rate_limiting net)
 
 add_executable(rate_limiter rate-limiter/main.cpp)
 target_link_libraries(rate_limiter PRIVATE rate_limiting)
+
+add_executable(epoll_server server/epoll_server.cpp)
+target_link_libraries(epoll_server PRIVATE rate_limiting net)
