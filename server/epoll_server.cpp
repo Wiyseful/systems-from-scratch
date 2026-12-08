@@ -14,6 +14,11 @@
 #include "rate_limiter.h"
 #include <unordered_map>
 
+struct Visitor {
+    FileDescriptor client_fd_;
+    std::string request_so_far_;
+};
+
 
 int main(int argc, char* argv[]) {
     if (argc < 3) {
@@ -55,7 +60,7 @@ int main(int argc, char* argv[]) {
             throw std::system_error(errno, std::generic_category(), "epoll_ctl");
         }
         std::array<epoll_event, 64> ready_now{};
-        std::unordered_map<int, FileDescriptor> clients;
+        std::unordered_map<int, Visitor> clients;
 
         while (true) {
             const int ready_now_count = ::epoll_wait(watch_list.get(), ready_now.data(), ready_now.size(), -1);
@@ -73,23 +78,27 @@ int main(int argc, char* argv[]) {
                     if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, client_fd, &signup) < 0) {
                         throw std::system_error(errno, std::generic_category(), "epoll_ctl");
                     }
-                    clients.emplace(client_fd, std::move(client));
-                } else {
+                    clients.emplace(client_fd, Visitor{std::move(client), {}});
+                }
+                else {
                     const int client_fd = ready_now[i].data.fd;
+                    Visitor& visitor = clients.at(client_fd);
 
                     std::array<char, 1024> buffer{};
                     if (const ssize_t n = ::read(client_fd, buffer.data(), buffer.size()); n > 0) {
-                        std::cout << std::string_view(buffer.data(), n);
-                        const std::string_view response = bucket.allow() ? reply : error_429;
-                        ::write(client_fd, response.data(), response.size());
+                        visitor.request_so_far_.append(buffer.data(), n);
+                        if (visitor.request_so_far_.find("\r\n\r\n") != std::string::npos) {
+                            std::cout << std::string_view(buffer.data(), n);
+                            const std::string_view response = bucket.allow() ? reply : error_429;
+                            ::write(client_fd, response.data(), response.size());
+                            clients.erase(client_fd);
+                        }
+                    } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                        clients.erase(client_fd);
                     }
-
-                    clients.erase(client_fd);
                 }
             }
         }
-
-
     }
     catch (const std::exception& e) {
         std::cerr << std::format("Error: {}\n", e.what());
