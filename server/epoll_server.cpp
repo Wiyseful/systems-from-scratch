@@ -13,10 +13,12 @@
 #include "net.h"
 #include "rate_limiter.h"
 #include <unordered_map>
+#include <chrono>
 
 struct Visitor {
     FileDescriptor client_fd_;
-    std::string request_so_far_;
+    std::string request_so_far_{};
+    std::chrono::steady_clock::time_point last_active_{};
 };
 
 
@@ -63,7 +65,7 @@ int main(int argc, char* argv[]) {
         std::unordered_map<int, Visitor> clients;
 
         while (true) {
-            const int ready_now_count = ::epoll_wait(watch_list.get(), ready_now.data(), ready_now.size(), -1);
+            const int ready_now_count = ::epoll_wait(watch_list.get(), ready_now.data(), ready_now.size(), 1000);
             if (ready_now_count < 0) {
                 if (errno == EINTR) continue;
                 throw std::system_error(errno, std::generic_category(), "epoll_wait");
@@ -78,7 +80,8 @@ int main(int argc, char* argv[]) {
                     if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, client_fd, &signup) < 0) {
                         throw std::system_error(errno, std::generic_category(), "epoll_ctl");
                     }
-                    clients.emplace(client_fd, Visitor{std::move(client), {}});
+                    clients.emplace(client_fd, Visitor{std::move(client), {}, std::chrono::steady_clock::now()});
+
                 }
                 else {
                     const int client_fd = ready_now[i].data.fd;
@@ -87,6 +90,7 @@ int main(int argc, char* argv[]) {
                     std::array<char, 1024> buffer{};
                     if (const ssize_t n = ::read(client_fd, buffer.data(), buffer.size()); n > 0) {
                         visitor.request_so_far_.append(buffer.data(), n);
+                        visitor.last_active_ = std::chrono::steady_clock::now();
                         if (visitor.request_so_far_.find("\r\n\r\n") != std::string::npos) {
                             std::cout << std::string_view(buffer.data(), n);
                             const std::string_view response = bucket.allow() ? reply : error_429;
@@ -98,6 +102,10 @@ int main(int argc, char* argv[]) {
                     }
                 }
             }
+            const auto now = std::chrono::steady_clock::now();
+            std::erase_if(clients, [now](const auto& entry) {
+                return now - entry.second.last_active_ > std::chrono::seconds(5);
+            });
         }
     }
     catch (const std::exception& e) {
