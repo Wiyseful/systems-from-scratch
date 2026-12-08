@@ -36,6 +36,7 @@ int main(int argc, char* argv[]) {
             limited.size(), limited);
 
         const FileDescriptor server = listen_on(port);
+        make_non_blocking(server.get());
 
         std::cout << std::format("Listening on port {}\n", port);
 
@@ -46,35 +47,35 @@ int main(int argc, char* argv[]) {
             throw std::system_error(errno, std::generic_category(), "epoll_create1");
         }
 
-        epoll_event event{};
-        event.events = EPOLLIN;
-        event.data.fd = server.get();
+        epoll_event signup{};
+        signup.events = EPOLLIN;
+        signup.data.fd = server.get();
 
-        if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, server.get(), &event) < 0) {
+        if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, server.get(), &signup) < 0) {
             throw std::system_error(errno, std::generic_category(), "epoll_ctl");
         }
-        std::array<epoll_event, 64> ready{};
+        std::array<epoll_event, 64> ready_now{};
         std::unordered_map<int, FileDescriptor> clients;
 
         while (true) {
-            const int ready_count = ::epoll_wait(watch_list.get(), ready.data(), ready.size(), -1);
-            if (ready_count < 0) {
+            const int ready_now_count = ::epoll_wait(watch_list.get(), ready_now.data(), ready_now.size(), -1);
+            if (ready_now_count < 0) {
                 if (errno == EINTR) continue;
                 throw std::system_error(errno, std::generic_category(), "epoll_wait");
             }
-            for (int i{0}; i < ready_count; ++i) {
-                if (ready[i].data.fd == server.get()) {
-                    FileDescriptor client{::accept(server.get(), nullptr, nullptr)};
+            for (int i{0}; i < ready_now_count; ++i) {
+                if (ready_now[i].data.fd == server.get()) {
+                    FileDescriptor client{::accept4(server.get(), nullptr, nullptr, SOCK_NONBLOCK)};
                     if (client.get() < 0) continue;
                     const int client_fd = client.get();
 
-                    event.data.fd = client_fd;
-                    if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, client_fd, &event) < 0) {
+                    signup.data.fd = client_fd;
+                    if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, client_fd, &signup) < 0) {
                         throw std::system_error(errno, std::generic_category(), "epoll_ctl");
                     }
                     clients.emplace(client_fd, std::move(client));
                 } else {
-                    const int client_fd = ready[i].data.fd;
+                    const int client_fd = ready_now[i].data.fd;
 
                     std::array<char, 1024> buffer{};
                     if (const ssize_t n = ::read(client_fd, buffer.data(), buffer.size()); n > 0) {

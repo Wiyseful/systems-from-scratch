@@ -9,3 +9,6 @@
 
 // A socket bound to the port on every address and listening. Throws std::system_error on failure.
 [[nodiscard]] FileDescriptor listen_on(int port);
+
+// Makes a socket non-blocking
+void make_non_blocking(int fd);

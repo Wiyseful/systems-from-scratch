@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <sys/socket.h>
 #include <system_error>
+#include <fcntl.h>
 
 int parse_port(std::string_view text) {
     int port{};
@@ -43,4 +44,10 @@ FileDescriptor listen_on(int port) {
     }
 
     return server;
+}
+
+void make_non_blocking(int fd) {
+    if (::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK) < 0) {
+        throw std::system_error(errno, std::generic_category(), "fcntl");
+    }
 }
