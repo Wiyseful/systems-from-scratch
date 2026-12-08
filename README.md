@@ -2,7 +2,7 @@
 
 I'm learning how the stuff under web apps works by building it myself in C++ with plain Linux system calls. I'm not using any frameworks or networking libraries.
 
-The end goal is a load balancer, and most of the other projects here get used inside it.
+The end goal is a load balancer, and most of the other projects here will get used inside it.
 
 ## Done
 
