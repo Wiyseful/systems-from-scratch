@@ -39,7 +39,7 @@ FileDescriptor listen_on(int port) {
         throw std::system_error(errno, std::generic_category(), "bind");
     }
 
-    if (::listen(server.get(), 10) < 0) {
+    if (::listen(server.get(), SOMAXCONN) < 0) {
         throw std::system_error(errno, std::generic_category(), "listen");
     }
 

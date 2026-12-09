@@ -61,6 +61,7 @@ int main(int argc, char* argv[]) {
         if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, server.get(), &signup) < 0) {
             throw std::system_error(errno, std::generic_category(), "epoll_ctl");
         }
+
         std::array<epoll_event, 64> ready_now{};
         std::unordered_map<int, Visitor> clients;
 
@@ -72,16 +73,18 @@ int main(int argc, char* argv[]) {
             }
             for (int i{0}; i < ready_now_count; ++i) {
                 if (ready_now[i].data.fd == server.get()) {
-                    FileDescriptor client{::accept4(server.get(), nullptr, nullptr, SOCK_NONBLOCK)};
-                    if (client.get() < 0) continue;
-                    const int client_fd = client.get();
+                    while (true) {
+                        FileDescriptor client{::accept4(server.get(), nullptr, nullptr, SOCK_NONBLOCK)};
+                        if (client.get() < 0) break;
+                        const int client_fd = client.get();
+                        std::cout << std::format("Someone connected (fd {})\n", client_fd);
 
-                    signup.data.fd = client_fd;
-                    if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, client_fd, &signup) < 0) {
-                        throw std::system_error(errno, std::generic_category(), "epoll_ctl");
+                        signup.data.fd = client_fd;
+                        if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, client_fd, &signup) < 0) {
+                            throw std::system_error(errno, std::generic_category(), "epoll_ctl");
+                        }
+                        clients.emplace(client_fd, Visitor{std::move(client), {}, std::chrono::steady_clock::now()});
                     }
-                    clients.emplace(client_fd, Visitor{std::move(client), {}, std::chrono::steady_clock::now()});
-
                 }
                 else {
                     const int client_fd = ready_now[i].data.fd;
@@ -92,7 +95,7 @@ int main(int argc, char* argv[]) {
                         visitor.request_so_far_.append(buffer.data(), n);
                         visitor.last_active_ = std::chrono::steady_clock::now();
                         if (visitor.request_so_far_.find("\r\n\r\n") != std::string::npos) {
-                            std::cout << std::string_view(buffer.data(), n);
+                            std::cout << visitor.request_so_far_ << '\n';
                             const std::string_view response = bucket.allow() ? reply : error_429;
                             ::write(client_fd, response.data(), response.size());
                             clients.erase(client_fd);
@@ -104,7 +107,7 @@ int main(int argc, char* argv[]) {
             }
             const auto now = std::chrono::steady_clock::now();
             std::erase_if(clients, [now](const auto& entry) {
-                return now - entry.second.last_active_ > std::chrono::seconds(5);
+                return now - entry.second.last_active_ > std::chrono::seconds(10);
             });
         }
     }
