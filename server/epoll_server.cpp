@@ -1,5 +1,6 @@
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <format>
 #include <iostream>
 #include <string>
@@ -8,12 +9,11 @@
 #include <sys/socket.h>
 #include <system_error>
 #include <unistd.h>
+#include <unordered_map>
 
 #include "file_descriptor.h"
 #include "net.h"
 #include "rate_limiter.h"
-#include <unordered_map>
-#include <chrono>
 
 struct Visitor {
     FileDescriptor client_fd_;
@@ -21,6 +21,57 @@ struct Visitor {
     std::chrono::steady_clock::time_point last_active_{};
 };
 
+using Visitors = std::unordered_map<int, Visitor>;
+
+constexpr auto quiet_limit = std::chrono::seconds(10);
+
+void watch(int watch_list, int fd) {
+    epoll_event signup{};
+    signup.events = EPOLLIN;
+    signup.data.fd = fd;
+    if (::epoll_ctl(watch_list, EPOLL_CTL_ADD, fd, &signup) < 0) {
+        throw std::system_error(errno, std::generic_category(), "epoll_ctl");
+    }
+}
+
+void let_in_new_visitors(int server, int watch_list, Visitors& clients) {
+    while (true) {
+        FileDescriptor client{::accept4(server, nullptr, nullptr, SOCK_NONBLOCK)};
+        if (client.get() < 0) break;
+        const int client_fd = client.get();
+        std::cout << std::format("Someone connected (fd {})\n", client_fd);
+
+        watch(watch_list, client_fd);
+        clients.emplace(client_fd, Visitor{std::move(client), {}, std::chrono::steady_clock::now()});
+    }
+}
+
+void handle_visitor(int client_fd, Visitors& clients, TokenBucketRateLimiter& bucket,
+                    std::string_view reply, std::string_view error_429) {
+    Visitor& visitor = clients.at(client_fd);
+
+    std::array<char, 1024> buffer{};
+    if (const ssize_t n = ::read(client_fd, buffer.data(), buffer.size()); n > 0) {
+        visitor.request_so_far_.append(buffer.data(), n);
+        visitor.last_active_ = std::chrono::steady_clock::now();
+        if (visitor.request_so_far_.find("\r\n\r\n") != std::string::npos) {
+            std::cout << visitor.request_so_far_ << '\n';
+            const std::string_view response = bucket.allow() ? reply : error_429;
+            ::write(client_fd, response.data(), response.size());
+            clients.erase(client_fd);
+        }
+    }
+    else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+        clients.erase(client_fd);
+    }
+}
+
+void drop_quiet_visitors(Visitors& clients) {
+    const auto now = std::chrono::steady_clock::now();
+    std::erase_if(clients, [now](const auto& entry) {
+        return now - entry.second.last_active_ > quiet_limit;
+    });
+}
 
 int main(int argc, char* argv[]) {
     if (argc < 3) {
@@ -49,21 +100,14 @@ int main(int argc, char* argv[]) {
 
         TokenBucketRateLimiter bucket(5, 1);
 
-        FileDescriptor watch_list(::epoll_create1(0));
+        const FileDescriptor watch_list(::epoll_create1(0));
         if (watch_list.get() < 0) {
             throw std::system_error(errno, std::generic_category(), "epoll_create1");
         }
-
-        epoll_event signup{};
-        signup.events = EPOLLIN;
-        signup.data.fd = server.get();
-
-        if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, server.get(), &signup) < 0) {
-            throw std::system_error(errno, std::generic_category(), "epoll_ctl");
-        }
+        watch(watch_list.get(), server.get());
 
         std::array<epoll_event, 64> ready_now{};
-        std::unordered_map<int, Visitor> clients;
+        Visitors clients;
 
         while (true) {
             const int ready_now_count = ::epoll_wait(watch_list.get(), ready_now.data(), ready_now.size(), 1000);
@@ -73,42 +117,12 @@ int main(int argc, char* argv[]) {
             }
             for (int i{0}; i < ready_now_count; ++i) {
                 if (ready_now[i].data.fd == server.get()) {
-                    while (true) {
-                        FileDescriptor client{::accept4(server.get(), nullptr, nullptr, SOCK_NONBLOCK)};
-                        if (client.get() < 0) break;
-                        const int client_fd = client.get();
-                        std::cout << std::format("Someone connected (fd {})\n", client_fd);
-
-                        signup.data.fd = client_fd;
-                        if (::epoll_ctl(watch_list.get(), EPOLL_CTL_ADD, client_fd, &signup) < 0) {
-                            throw std::system_error(errno, std::generic_category(), "epoll_ctl");
-                        }
-                        clients.emplace(client_fd, Visitor{std::move(client), {}, std::chrono::steady_clock::now()});
-                    }
-                }
-                else {
-                    const int client_fd = ready_now[i].data.fd;
-                    Visitor& visitor = clients.at(client_fd);
-
-                    std::array<char, 1024> buffer{};
-                    if (const ssize_t n = ::read(client_fd, buffer.data(), buffer.size()); n > 0) {
-                        visitor.request_so_far_.append(buffer.data(), n);
-                        visitor.last_active_ = std::chrono::steady_clock::now();
-                        if (visitor.request_so_far_.find("\r\n\r\n") != std::string::npos) {
-                            std::cout << visitor.request_so_far_ << '\n';
-                            const std::string_view response = bucket.allow() ? reply : error_429;
-                            ::write(client_fd, response.data(), response.size());
-                            clients.erase(client_fd);
-                        }
-                    } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-                        clients.erase(client_fd);
-                    }
+                    let_in_new_visitors(server.get(), watch_list.get(), clients);
+                } else {
+                    handle_visitor(ready_now[i].data.fd, clients, bucket, reply, error_429);
                 }
             }
-            const auto now = std::chrono::steady_clock::now();
-            std::erase_if(clients, [now](const auto& entry) {
-                return now - entry.second.last_active_ > std::chrono::seconds(10);
-            });
+            drop_quiet_visitors(clients);
         }
     }
     catch (const std::exception& e) {
