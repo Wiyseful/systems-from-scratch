@@ -1,29 +1,35 @@
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <format>
 #include <iostream>
-#include <string>
+#include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
-#include <sys/epoll.h>
-#include <sys/socket.h>
 #include <system_error>
-#include <unistd.h>
 #include <unordered_map>
 #include <utility>
+
+#include <sys/epoll.h>
+#include <sys/mman.h>
+#include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern "C" {
+#include <sys/pidfd.h>
+}
+
 #include "file_descriptor.h"
 #include "http.h"
 #include "net.h"
 #include "rate_limiter.h"
-#include <sys/wait.h>
-#include <csignal>
-#include <ranges>
-#include <sys/signalfd.h>
-#include <ranges>
-extern "C" {
-#include <sys/pidfd.h>
-}
+#include <new>
+
+
 
 struct Visitor {
     FileDescriptor client_fd_;
@@ -31,7 +37,20 @@ struct Visitor {
     std::chrono::steady_clock::time_point last_active_{};
 };
 
+struct Worker {
+    FileDescriptor pidfd;
+    pid_t pid;
+};
+
+struct WorkerContext {
+    const FileDescriptor& server_fd_;
+    const std::string_view reply_;
+    const std::string_view error_;
+    std::atomic<int>* shared_memory_region;
+};
 using Visitors = std::unordered_map<int, Visitor>;
+
+using Workers = std::unordered_map<int, Worker>;
 
 constexpr auto quiet_limit = std::chrono::seconds(10);
 
@@ -93,7 +112,8 @@ int wait_for_events(const FileDescriptor& watch_list, std::span<epoll_event> rea
     }
 }
 
-void run_worker(const FileDescriptor& server, const std::string& reply, const std::string& error_429) {
+void run_worker(const WorkerContext& context) {
+    const int server = context.server_fd_.get();
 
     TokenBucketRateLimiter bucket(5, 1);
 
@@ -102,7 +122,7 @@ void run_worker(const FileDescriptor& server, const std::string& reply, const st
         throw std::system_error(errno, std::generic_category(), "epoll_create_worker");
     }
 
-    watch(watch_list.get(), server.get());
+    watch(watch_list.get(), server);
 
     std::array<epoll_event, 64> ready_now{};
     Visitors clients;
@@ -110,17 +130,17 @@ void run_worker(const FileDescriptor& server, const std::string& reply, const st
     while (true) {
         const int ready_now_count = wait_for_events(watch_list, ready_now, 1000);
         for (int i{0}; i < ready_now_count; ++i) {
-            if (ready_now[i].data.fd == server.get()) {
-                let_in_new_visitors(server.get(), watch_list.get(), clients);
+            if (ready_now[i].data.fd == server) {
+                let_in_new_visitors(server, watch_list.get(), clients);
             } else {
-                handle_visitor(ready_now[i].data.fd, clients, bucket, reply, error_429);
+                handle_visitor(ready_now[i].data.fd, clients, bucket, context.reply_, context.error_);
             }
         }
         drop_quiet_visitors(clients);
     }
 }
 
-pid_t start_worker(const FileDescriptor& server, const std::string& reply, const std::string& error_429, sigset_t old_mask) {
+pid_t start_worker(const WorkerContext& context, sigset_t old_mask) {
     pid_t worker = fork();
     if (worker < 0) { throw std::system_error(errno, std::generic_category(), "fork"); }
     if (worker > 0) {
@@ -129,24 +149,16 @@ pid_t start_worker(const FileDescriptor& server, const std::string& reply, const
     sigprocmask(SIG_SETMASK, &old_mask, nullptr);
 
     // close every fd copied from the master except front door fd
-    const unsigned int front_door = server.get();
+    const unsigned int front_door = context.server_fd_.get();
     ::close_range(3, front_door - 1, 0);
     ::close_range(front_door + 1, ~0U, 0);
 
-    run_worker(server, reply, error_429);
+    run_worker(context);
     _exit(0);
 }
 
-struct Worker {
-    FileDescriptor pidfd;
-    pid_t pid;
-};
-
-using Workers = std::unordered_map<int, Worker>;
-
-void add_worker(Workers& workers, const FileDescriptor& server,
-                const std::string& reply, const std::string& error_429, const sigset_t& old_mask, const FileDescriptor& watch_list) {
-    const pid_t pid = start_worker(server, reply, error_429, old_mask);
+void add_worker(Workers& workers, const WorkerContext& context, const sigset_t& old_mask, const FileDescriptor& watch_list) {
+    const pid_t pid = start_worker(context, old_mask);
 
     FileDescriptor pidfd{::pidfd_open(pid, 0)};
     if (pidfd.get() < 0) {
@@ -196,9 +208,19 @@ int main(int argc, char* argv[]) {
 
         watch(watch_list.get(), signals.get());
 
+        // make shared memory region for all workers to see to keep track of workload
+        void* memory = ::mmap(nullptr, (worker_count * sizeof(std::atomic<int>)), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED) {
+            throw std::system_error(errno, std::generic_category(), "mmap");
+        }
+
+        auto* counts = new (memory) std::atomic<int>[worker_count]{};
+
+        const WorkerContext context{server, reply, error_429, counts};
+
         Workers workers;
         for (int i{0}; i < worker_count; ++i) {
-            add_worker(workers, server, reply, error_429, old_mask, watch_list);
+            add_worker(workers, context, old_mask, watch_list);
         }
 
         std::cout << std::format("Listening on port {}\n", port);
@@ -230,7 +252,7 @@ int main(int argc, char* argv[]) {
                         throw std::system_error(errno, std::generic_category(), "epoll_ctl");
                     }
                     workers.erase(pidfd_number);
-                    add_worker(workers, server, reply, error_429, old_mask, watch_list);
+                    add_worker(workers, context, old_mask, watch_list);
                 }
             }
         }
