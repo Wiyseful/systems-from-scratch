@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "file_descriptor.h"
+#include "http.h"
 #include "net.h"
 #include "rate_limiter.h"
 
@@ -81,15 +82,8 @@ int main(int argc, char* argv[]) {
         const int port = parse_port(argv[1]);
         const std::string_view name = argv[2];
 
-        const std::string body = std::format("Your connection with {} has finished.\n", name);
-        const std::string reply = std::format(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.size(), body);
-
-        constexpr std::string_view limited = "Too many requests\n";
-        const std::string error_429 = std::format(
-            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nRetry-After: 1\r\nConnection: close\r\n\r\n{}",
-            limited.size(), limited);
+        const std::string reply = ok_response(name);
+        const std::string error_429 = too_many_requests_response();
 
         const FileDescriptor server = listen_on(port);
 

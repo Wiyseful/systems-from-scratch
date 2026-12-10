@@ -20,7 +20,7 @@ endif()
 add_library(rate_limiting rate-limiter/rate_limiter.cpp)
 target_include_directories(rate_limiting PUBLIC rate-limiter)
 
-add_library(net server/net.cpp)
+add_library(net server/net.cpp server/http.cpp)
 target_include_directories(net PUBLIC server)
 
 add_executable(server server/main.cpp)
