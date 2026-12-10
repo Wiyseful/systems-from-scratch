@@ -9,13 +9,17 @@
 #include <system_error>
 #include <fcntl.h>
 
-int parse_port(std::string_view text) {
-    int port{};
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), port);
-    if (error != std::errc{} || end != text.data() + text.size() || port <= 0 || port > 65535) {
-        throw std::invalid_argument(std::format("port must be a number from 1 to 65535, got \"{}\"", text));
+int parse_number(std::string_view text, int min, int max, std::string_view what) {
+    int number{};
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
+    if (error != std::errc{} || end != text.data() + text.size() || number < min || number > max) {
+        throw std::invalid_argument(std::format("{} must be a number from {} to {}, got \"{}\"", what, min, max, text));
     }
-    return port;
+    return number;
+}
+
+int parse_port(std::string_view text) {
+    return parse_number(text, 1, 65535, "port");
 }
 
 FileDescriptor listen_on(int port) {

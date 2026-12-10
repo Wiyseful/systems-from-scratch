@@ -4,6 +4,9 @@
 
 #include "file_descriptor.h"
 
+// Throws std::invalid_argument unless text is a whole number from min to max. `what` names it in the error.
+[[nodiscard]] int parse_number(std::string_view text, int min, int max, std::string_view what);
+
 // Throws std::invalid_argument unless text is a whole number from 1 to 65535.
 [[nodiscard]] int parse_port(std::string_view text);
 

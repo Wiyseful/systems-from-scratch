@@ -4,16 +4,26 @@
 #include <format>
 #include <iostream>
 #include <string>
+#include <span>
 #include <string_view>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 #include <system_error>
 #include <unistd.h>
 #include <unordered_map>
-
+#include <utility>
 #include "file_descriptor.h"
+#include "http.h"
 #include "net.h"
 #include "rate_limiter.h"
+#include <sys/wait.h>
+#include <csignal>
+#include <ranges>
+#include <sys/signalfd.h>
+#include <ranges>
+extern "C" {
+#include <sys/pidfd.h>
+}
 
 struct Visitor {
     FileDescriptor client_fd_;
@@ -73,56 +83,156 @@ void drop_quiet_visitors(Visitors& clients) {
     });
 }
 
+int wait_for_events(const FileDescriptor& watch_list, std::span<epoll_event> ready_now, int timeout) {
+    while (true) {
+        const int ready_now_count = ::epoll_wait(watch_list.get(), ready_now.data(), ready_now.size(), timeout);
+        if (ready_now_count >= 0) return ready_now_count;
+        if (errno != EINTR) {
+            throw std::system_error(errno, std::generic_category(), "epoll_wait");
+        }
+    }
+}
+
+void run_worker(const FileDescriptor& server, const std::string& reply, const std::string& error_429) {
+
+    TokenBucketRateLimiter bucket(5, 1);
+
+    const FileDescriptor watch_list(::epoll_create1(0));
+    if (watch_list.get() < 0) {
+        throw std::system_error(errno, std::generic_category(), "epoll_create_worker");
+    }
+
+    watch(watch_list.get(), server.get());
+
+    std::array<epoll_event, 64> ready_now{};
+    Visitors clients;
+
+    while (true) {
+        const int ready_now_count = wait_for_events(watch_list, ready_now, 1000);
+        for (int i{0}; i < ready_now_count; ++i) {
+            if (ready_now[i].data.fd == server.get()) {
+                let_in_new_visitors(server.get(), watch_list.get(), clients);
+            } else {
+                handle_visitor(ready_now[i].data.fd, clients, bucket, reply, error_429);
+            }
+        }
+        drop_quiet_visitors(clients);
+    }
+}
+
+pid_t start_worker(const FileDescriptor& server, const std::string& reply, const std::string& error_429, sigset_t old_mask) {
+    pid_t worker = fork();
+    if (worker < 0) { throw std::system_error(errno, std::generic_category(), "fork"); }
+    if (worker > 0) {
+        return worker;
+    }
+    sigprocmask(SIG_SETMASK, &old_mask, nullptr);
+
+    // close every fd copied from the master except front door fd
+    const unsigned int front_door = server.get();
+    ::close_range(3, front_door - 1, 0);
+    ::close_range(front_door + 1, ~0U, 0);
+
+    run_worker(server, reply, error_429);
+    _exit(0);
+}
+
+struct Worker {
+    FileDescriptor pidfd;
+    pid_t pid;
+};
+
+using Workers = std::unordered_map<int, Worker>;
+
+void add_worker(Workers& workers, const FileDescriptor& server,
+                const std::string& reply, const std::string& error_429, const sigset_t& old_mask, const FileDescriptor& watch_list) {
+    const pid_t pid = start_worker(server, reply, error_429, old_mask);
+
+    FileDescriptor pidfd{::pidfd_open(pid, 0)};
+    if (pidfd.get() < 0) {
+        throw std::system_error(errno, std::generic_category(), "pidfd_open");
+    }
+    // add worker's fd to watch list
+    watch(watch_list.get(), pidfd.get());
+    const int pidfd_number = pidfd.get();
+
+    // store fd -> worker object in struct
+    workers.emplace(pidfd_number, Worker{std::move(pidfd), pid});
+}
+
 int main(int argc, char* argv[]) {
-    if (argc < 3) {
-        std::cerr << std::format("usage: {} <port> <name>\n", argv[0]);
+    if (argc < 4) {
+        std::cerr << std::format("usage: {} <port> <name> <workers>\n", argv[0]);
         return 1;
     }
 
     try {
+        sigset_t stop_signals;
+
+        sigemptyset(&stop_signals);
+        sigaddset(&stop_signals, SIGTERM);
+        sigaddset(&stop_signals, SIGINT);
+
+        sigset_t old_mask;
+        sigprocmask(SIG_BLOCK, &stop_signals, &old_mask);
+
+        const FileDescriptor signals{::signalfd(-1, &stop_signals, 0)};
+        if (signals.get() < 0) {
+            throw std::system_error(errno, std::generic_category(), "signalfd");
+        }
+
         const int port = parse_port(argv[1]);
         const std::string_view name = argv[2];
-
-        const std::string body = std::format("Your connection with {} has finished.\n", name);
-        const std::string reply = std::format(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.size(), body);
-
-        constexpr std::string_view limited = "Too many requests\n";
-        const std::string error_429 = std::format(
-            "HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nRetry-After: 1\r\nConnection: close\r\n\r\n{}",
-            limited.size(), limited);
-
+        const int worker_count = parse_number(argv[3], 1, 256, "workers");
+        const std::string reply = ok_response(name);
+        const std::string error_429 = too_many_requests_response();
         const FileDescriptor server = listen_on(port);
         make_non_blocking(server.get());
 
+        const FileDescriptor watch_list(epoll_create1(0));
+        if (watch_list.get() < 0) {
+            throw std::system_error(errno, std::generic_category(), "epoll_create_master");
+        }
+
+        watch(watch_list.get(), signals.get());
+
+        Workers workers;
+        for (int i{0}; i < worker_count; ++i) {
+            add_worker(workers, server, reply, error_429, old_mask, watch_list);
+        }
+
         std::cout << std::format("Listening on port {}\n", port);
 
-        TokenBucketRateLimiter bucket(5, 1);
 
-        const FileDescriptor watch_list(::epoll_create1(0));
-        if (watch_list.get() < 0) {
-            throw std::system_error(errno, std::generic_category(), "epoll_create1");
-        }
-        watch(watch_list.get(), server.get());
 
-        std::array<epoll_event, 64> ready_now{};
-        Visitors clients;
+        std::array<epoll_event, 32> ready_now{};
 
         while (true) {
-            const int ready_now_count = ::epoll_wait(watch_list.get(), ready_now.data(), ready_now.size(), 1000);
-            if (ready_now_count < 0) {
-                if (errno == EINTR) continue;
-                throw std::system_error(errno, std::generic_category(), "epoll_wait");
-            }
+            const int ready_now_count = wait_for_events(watch_list, ready_now, -1);
             for (int i{0}; i < ready_now_count; ++i) {
-                if (ready_now[i].data.fd == server.get()) {
-                    let_in_new_visitors(server.get(), watch_list.get(), clients);
+                if (ready_now[i].data.fd == signals.get()) {
+                    signalfd_siginfo info{};
+                    ::read(signals.get(), &info, sizeof(info));
+                    std::cout << std::format("Got signal {}, stopping {} workers\n", info.ssi_signo, workers.size());
+
+                    for (const auto& [pidfd, pid] : workers | std::views::values) {
+                        ::kill(pid, SIGTERM);
+                    }
+                    for (const auto& [pidfd, pid] : workers | std::views::values) {
+                        ::waitpid(pid, nullptr, 0);
+                    }
+                    return 0;
                 } else {
-                    handle_visitor(ready_now[i].data.fd, clients, bucket, reply, error_429);
+                    const int pidfd_number = ready_now[i].data.fd;
+                    const pid_t dead = workers.at(pidfd_number).pid;
+                    waitpid(dead, nullptr, 0);
+                    if (::epoll_ctl(watch_list.get(), EPOLL_CTL_DEL, pidfd_number, nullptr) < 0) {
+                        throw std::system_error(errno, std::generic_category(), "epoll_ctl");
+                    }
+                    workers.erase(pidfd_number);
+                    add_worker(workers, server, reply, error_429, old_mask, watch_list);
                 }
             }
-            drop_quiet_visitors(clients);
         }
     }
     catch (const std::exception& e) {
@@ -130,3 +240,4 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 }
+
